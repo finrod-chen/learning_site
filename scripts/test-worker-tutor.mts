@@ -80,7 +80,7 @@ test('聊天：串流原樣轉發，帶 Bearer 與模型', async () => {
     assert.equal(await r.text(), 'data: {"choices":[{"delta":{"content":"你"}}]}\n\ndata: [DONE]\n\n')
     assert.equal(seen.u, 'https://llm.example.com/v1/chat/completions')
     assert.equal(seen.init.headers.authorization, `Bearer ${KEY}`)
-    assert.equal(seen.init.redirect, 'error')
+    assert.equal(seen.init.redirect, 'manual')
     assert.deepEqual([seen.body.model, seen.body.stream, seen.body.messages.length], ['tutor-1', true, 2])
   } finally { globalThis.fetch = realFetch }
 })
@@ -122,6 +122,18 @@ test('連不到對方：502，錯誤訊息中的金鑰會被遮蔽', async () =>
     assert.equal(r.status, 502)
     assert.ok(!t.includes(KEY))
     assert.equal(JSON.parse(t).error, 'unreachable')
+  } finally { globalThis.fetch = realFetch }
+})
+
+test('對方回轉址：當成錯誤，不跟著走', async () => {
+  _resetBurst()
+  const env = { KV: kv() }
+  await call(env, '/api/tutor/config', 'POST', cfgBody)
+  globalThis.fetch = (async () => new Response(null, { status: 302, headers: { location: 'https://evil.example/' } })) as any
+  try {
+    const r = await call(env, '/api/tutor/chat', 'POST', { messages: [{ role: 'user', content: 'hi' }] })
+    assert.equal(r.status, 502)
+    assert.match(JSON.stringify(await r.json()), /轉址/)
   } finally { globalThis.fetch = realFetch }
 })
 

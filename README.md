@@ -39,6 +39,19 @@
 GitHub `finrod-chen/learning_site` 已連到 Cloudflare Worker `justnote-learning`：推送到 `main` 會自動執行
 `npm run build` → `npx wrangler deploy`。設定可在 Cloudflare Dashboard → Workers → justnote-learning → Settings → Builds 調整。
 
+## 導師（蘇格拉底式 AI 家教）
+
+題庫頁的「導師」會用提問帶你學：先診斷、再一次一題追問；每個主題有 0–5 級的技能圖，等級由 App 依規則計算
+（連續答對兩次且至少一次未被提示才升級，複習答錯會降級），全部主題達 4 級才開放最終綜合測驗。
+提示詞改寫自 Jane Street 的 [socratic-tutor](https://github.com/janestreet/agent_skills)（MIT）。
+
+- **連線**：接你自己的 LLM 服務（OpenAI 相容的 `/chat/completions`，Bearer token，支援串流）。
+  在導師頁的「導師連線」填入 API 網址、模型、Token，Token 只存在 Worker（KV），不會傳回瀏覽器。
+  也可改用環境變數 `TUTOR_BASE_URL`、`TUTOR_MODEL` 與 secret `TUTOR_API_KEY`（優先於頁面設定）。
+  API 網址必須是公網 `https`。沒有每日用量上限，只有防程式暴衝的每分鐘 60 次保護。
+- **教材**：只根據站內題庫（官方答案）與內建視覺解說的字幕，教材沒有的內容導師會說「教材未涵蓋」。
+- **測試**：`npm test`（Worker 轉發、技能圖規則、提示詞、串流解析）。
+
 ## 介面元件（coss ui）
 
 元件來自 coss ui registry，可用 shadcn CLI 新增：`npx shadcn@latest add @coss/<name>`。

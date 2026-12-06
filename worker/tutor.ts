@@ -128,7 +128,11 @@ async function callUpstream(cfg: Cfg, messages: Msg[], opts: { stream: boolean; 
     },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
-    redirect: 'error',
+    // Workers 不支援 redirect:'error'。用 manual 並把轉址當錯誤，避免 Token 被帶到轉址的目的地。
+    redirect: 'manual',
+  }).then(r => {
+    if (r.status >= 300 && r.status < 400) throw new Error('對方回應了轉址（請改用最終的 API 網址）')
+    return r
   })
 }
 
