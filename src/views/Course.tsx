@@ -55,6 +55,7 @@ function FileList({ courseId, type, onUpload }: { courseId: string; type: ItemTy
       <div className="quiz-tools">
         <Button variant="outline" onClick={() => go(`/c/${courseId}/${TYPE_ROUTE.quiz}/mixed`)}>混合測驗</Button>
         <Button variant="outline" onClick={() => go(`/c/${courseId}/${TYPE_ROUTE.quiz}/insights`)}>弱點分析</Button>
+        <Button variant="outline" onClick={() => go(`/c/${courseId}/${TYPE_ROUTE.quiz}/tutor`)}>導師</Button>
       </div>
     )}
     <ul className="file-list">

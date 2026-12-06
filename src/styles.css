@@ -569,3 +569,52 @@ body:has(.player) .toaster { bottom: 240px; }
 .visual-pseudo-full .visual-bar p { display: none; }
 .visual-pseudo-full .visual-bar { justify-content: flex-end; }
 .visual-pseudo-full .visual-frame { height: 100%; min-height: 0; border: 0; border-radius: 0; }
+
+/* ---------------------------- 導師 ---------------------------- */
+.tutor { display: grid; gap: 14px; }
+.tutor-card { display: grid; gap: 10px; padding: 14px 16px; border: 1px solid var(--border); border-radius: var(--radius-2xl); background: var(--card); }
+.tutor-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.tutor-form { display: grid; gap: 10px; }
+.tutor-next { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 0; }
+.tutor-map { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: 6px 12px; }
+.tutor-map li { display: grid; gap: 4px; padding: 6px 10px; border: 1px solid transparent; border-radius: var(--radius-lg); }
+.tutor-map li[data-active] { border-color: var(--ring); background: color-mix(in srgb, var(--accent) 40%, transparent); }
+.tutor-map-head { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tutor-topic { font: inherit; font-weight: 600; background: none; border: 0; padding: 0; cursor: pointer; color: var(--foreground); text-align: start; }
+.tutor-topic:hover { text-decoration: underline; }
+.tutor-session { display: grid; gap: 10px; scroll-margin-top: 72px; }
+.tutor-session h2 { margin: 0; font-size: var(--text-lg); }
+.tutor-ok { color: var(--success-foreground); margin: 0; }
+.tutor-no { color: var(--destructive-foreground); margin: 0; }
+.tutor-mcq { display: grid; gap: 10px; }
+.tutor-stem { margin: 0; font-weight: 600; white-space: pre-wrap; }
+.tutor-opts { display: grid; gap: 8px; }
+.tutor-opt { display: flex; gap: 10px; align-items: flex-start; text-align: start; font: inherit; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--background); cursor: pointer; }
+.tutor-opt:hover:not(:disabled) { background: var(--accent); }
+.tutor-opt:disabled { cursor: default; }
+.tutor-opt-k { font-weight: 700; min-width: 1.4em; }
+.tutor-opt[data-state='right'] { border-color: var(--success-foreground); background: color-mix(in srgb, var(--success-foreground) 12%, transparent); }
+.tutor-opt[data-state='wrong'] { border-color: var(--destructive-foreground); background: color-mix(in srgb, var(--destructive-foreground) 12%, transparent); }
+.tutor-opt[data-state='dim'] { opacity: 0.55; }
+.tutor-chat { padding: 0; overflow: hidden; }
+.tutor-log { display: grid; gap: 10px; align-content: start; padding: 14px 16px; min-height: 220px; max-height: min(60dvh, 560px); overflow-y: auto; }
+.tutor-empty { display: grid; gap: 10px; justify-items: start; }
+.tutor-empty p { margin: 0; }
+.tutor-msg { display: flex; }
+.tutor-msg[data-role='user'] { justify-content: flex-end; }
+.tutor-msg[data-role='card'] { display: grid; gap: 8px; padding: 12px; border: 1px dashed var(--border); border-radius: var(--radius-lg); }
+.tutor-bubble { max-width: 88%; padding: 9px 12px; border-radius: var(--radius-xl); white-space: pre-wrap; overflow-wrap: anywhere; background: var(--muted); }
+.tutor-msg[data-role='user'] .tutor-bubble { background: var(--primary); color: var(--primary-foreground); }
+.tutor-msg[data-local] .tutor-bubble { font-family: ui-monospace, monospace; font-size: var(--text-xs); max-width: 100%; overflow-x: auto; white-space: pre; }
+.tutor-chat > p, .tutor-chat > .tutor-err, .tutor-chips, .tutor-input { margin: 0 16px; }
+.tutor-err { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--destructive-foreground); }
+.tutor-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.tutor-input { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; padding-bottom: 14px; }
+.tutor-save summary { cursor: pointer; font-weight: 600; }
+.tutor-save[open] { gap: 10px; }
+
+.tutor-review { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 16px; background: color-mix(in srgb, var(--warning-foreground, #b45309) 10%, transparent); border-bottom: 1px solid var(--border); }
+.tutor-review span { font-weight: 600; }
+.tutor-msg { flex-wrap: wrap; align-items: flex-end; gap: 4px 8px; }
+.tutor-ungraded { font-size: var(--text-xs); }
+@media (pointer: coarse) { .tutor-chips button, .tutor-topic, .tutor-review button { min-height: 40px; } .tutor-topic { padding-block: 6px; } }

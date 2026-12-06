@@ -1,11 +1,15 @@
 /// <reference types="@cloudflare/workers-types" />
 
 import { ASSETS } from './assets.generated'
+import { handleTutor } from './tutor'
 
 interface Env {
   KV: KVNamespace
   AUDIO: R2Bucket
   SYNC_TOKEN?: string
+  TUTOR_BASE_URL?: string
+  TUTOR_API_KEY?: string
+  TUTOR_MODEL?: string
 }
 
 interface Rec {
@@ -237,6 +241,7 @@ export default {
       return handleSync(request, env, ctx)
     }
     if (url.pathname.startsWith('/api/audio/')) return handleAudio(request, env, url)
+    if (url.pathname.startsWith('/api/tutor/')) return handleTutor(request, env, url)
     if (url.pathname === '/api/health') return json({ ok: true })
     if (url.pathname.startsWith('/api/')) return json({ error: 'not found' }, 404)
     if (request.method !== 'GET' && request.method !== 'HEAD') return new Response('Method not allowed', { status: 405 })
