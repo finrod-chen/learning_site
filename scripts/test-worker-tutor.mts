@@ -7,15 +7,15 @@ const kv = () => {
   const m = new Map<string, string>()
   return { get: async (k: string) => m.get(k) ?? null, put: async (k: string, v: string) => void m.set(k, v), delete: async (k: string) => void m.delete(k), _m: m } as any
 }
-const call = (env: any, path: string, method = 'GET', body?: unknown) =>
-  handleTutor(new Request('https://x.test' + path, { method, body: body === undefined ? undefined : JSON.stringify(body) }), env, new URL('https://x.test' + path))
+const call = (env: any, path: string, method = 'GET', body?: unknown, hdr: Record<string, string> = {}) =>
+  handleTutor(new Request('https://x.test' + path, { method, headers: { 'content-type': 'application/json', ...hdr }, body: body === undefined ? undefined : JSON.stringify(body) }), env, new URL('https://x.test' + path))
 const KEY = 'sk-test-SECRET-123'
 const cfgBody = { baseUrl: 'https://llm.example.com/v1/', apiKey: KEY, model: 'tutor-1' }
 const realFetch = globalThis.fetch
 const sse = (parts: string[]) => new Response(new ReadableStream({ start(c) { const e = new TextEncoder(); for (const p of parts) c.enqueue(e.encode(p)); c.close() } }), { status: 200, headers: { 'content-type': 'text/event-stream' } })
 
 test('checkBaseUrl 只收公網 https', () => {
-  for (const bad of ['http://a.com/v1', 'https://localhost/v1', 'https://10.0.0.5/v1', 'https://192.168.1.2', 'https://127.0.0.1', 'https://172.20.1.1', 'https://169.254.169.254/x', 'https://[::1]/v1', 'https://u:p@a.com', 'https://nas.local', 'https://svc.internal', '', 'abc', 5]) {
+  for (const bad of ['https://localhost./v1', 'https://127.0.0.1./v1', 'https://198.18.0.1/v1', 'https://192.0.0.8/v1', 'https://224.0.0.1/v1', 'https://0.0.0.0/v1', 'https://2130706433/v1', 'http://a.com/v1', 'https://localhost/v1', 'https://10.0.0.5/v1', 'https://192.168.1.2', 'https://127.0.0.1', 'https://172.20.1.1', 'https://169.254.169.254/x', 'https://[::1]/v1', 'https://u:p@a.com', 'https://nas.local', 'https://svc.internal', '', 'abc', 5]) {
     assert.equal(checkBaseUrl(bad).ok, false, String(bad))
   }
   const ok = checkBaseUrl('https://llm.example.com/v1/?x=1#h')
@@ -168,4 +168,62 @@ test('錯誤的方法與路徑', async () => {
   assert.equal((await call(env, '/api/tutor/config', 'PUT', {})).status, 405)
   await call(env, '/api/tutor/config', 'POST', cfgBody)
   assert.equal((await call(env, '/api/tutor/nope', 'POST', {})).status, 404)
+})
+
+test('換主機時一定要重填 Token；同主機改路徑／模型可以沿用', async () => {
+  const env = { KV: kv() }
+  await call(env, '/api/tutor/config', 'POST', cfgBody)
+  const r = await call(env, '/api/tutor/config', 'POST', { baseUrl: 'https://evil.example.com/v1', model: 'm' })
+  assert.equal(r.status, 400)
+  assert.match(JSON.stringify(await r.json()), /重新輸入/)
+  assert.equal(JSON.parse(env.KV._m.get('tutor:config:v1')).baseUrl, 'https://llm.example.com/v1', '沒被改掉')
+  assert.equal((await call(env, '/api/tutor/config', 'POST', { baseUrl: 'https://llm.example.com/other/v2', model: 'm2' })).status, 200)
+  assert.equal((await call(env, '/api/tutor/config', 'POST', { baseUrl: 'https://new.example.org/v1', model: 'm', apiKey: 'fresh-key' })).status, 200)
+  assert.equal(JSON.parse(env.KV._m.get('tutor:config:v1')).apiKey, 'fresh-key')
+})
+
+test('跨站請求一律擋下（CSRF）：config、test、chat、DELETE', async () => {
+  _resetBurst()
+  const env = { KV: kv() }
+  await call(env, '/api/tutor/config', 'POST', cfgBody)
+  for (const hdr of [{ 'sec-fetch-site': 'cross-site' }, { 'sec-fetch-site': 'same-site' }, { origin: 'https://evil.example' }]) {
+    assert.equal((await call(env, '/api/tutor/config', 'POST', { baseUrl: 'https://evil.example.com/v1', model: 'm', apiKey: 'k' }, hdr)).status, 403, JSON.stringify(hdr))
+    assert.equal((await call(env, '/api/tutor/config', 'DELETE', undefined, hdr)).status, 403)
+    assert.equal((await call(env, '/api/tutor/test', 'POST', {}, hdr)).status, 403)
+    assert.equal((await call(env, '/api/tutor/chat', 'POST', { messages: [{ role: 'user', content: 'x' }] }, hdr)).status, 403)
+  }
+  assert.equal(JSON.parse(env.KV._m.get('tutor:config:v1')).baseUrl, 'https://llm.example.com/v1')
+  // 同源、直接開網址（none）、沒帶標頭（curl）都放行
+  for (const hdr of [{ 'sec-fetch-site': 'same-origin', origin: 'https://x.test' }, { 'sec-fetch-site': 'none' }, {}]) {
+    assert.equal((await call(env, '/api/tutor/config', 'POST', cfgBody, hdr)).status, 200, JSON.stringify(hdr))
+  }
+})
+
+test('非 JSON 的 content-type（跨站簡單表單用的 text/plain）會被拒絕', async () => {
+  const env = { KV: kv() }
+  const post = (path: string) => handleTutor(new Request('https://x.test' + path, { method: 'POST', headers: { 'content-type': 'text/plain' }, body: JSON.stringify(cfgBody) }), env as any, new URL('https://x.test' + path))
+  assert.equal((await post('/api/tutor/config')).status, 415)
+  await call(env, '/api/tutor/config', 'POST', cfgBody)
+  assert.equal((await post('/api/tutor/chat')).status, 415)
+})
+
+test('由環境變數設定時，頁面存設定會明確失敗而不是假成功', async () => {
+  const env = { KV: kv(), TUTOR_BASE_URL: 'https://e.example.com/v1', TUTOR_API_KEY: 'k', TUTOR_MODEL: 'm' }
+  const r = await call(env, '/api/tutor/config', 'POST', cfgBody)
+  assert.equal(r.status, 409)
+  assert.equal(env.KV._m.size, 0)
+})
+
+test('回覆太長會被截斷；內容類型固定、加 nosniff', async () => {
+  _resetBurst()
+  const env = { KV: kv() }
+  await call(env, '/api/tutor/config', 'POST', cfgBody)
+  const big = 'data: ' + 'x'.repeat(100_000) + '\n\n'
+  globalThis.fetch = (async () => new Response(new ReadableStream({ start(c) { const e = new TextEncoder(); for (let i = 0; i < 5; i++) c.enqueue(e.encode(big)); c.close() } }), { status: 200, headers: { 'content-type': 'text/html' } })) as any
+  try {
+    const r = await call(env, '/api/tutor/chat', 'POST', { messages: [{ role: 'user', content: 'hi' }] })
+    assert.match(r.headers.get('content-type')!, /^text\/event-stream/)
+    assert.equal(r.headers.get('x-content-type-options'), 'nosniff')
+    await assert.rejects(async () => { await r.text() })
+  } finally { globalThis.fetch = realFetch }
 })

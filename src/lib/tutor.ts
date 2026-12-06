@@ -80,7 +80,9 @@ function shouldRaise(level: number, since: Evidence[]): boolean {
   if (level >= MAX_LEVEL) return false
   if (level < 4) {
     const last2 = since.slice(-2)
-    return last2.length === 2 && last2.every(e => e.res === 'c') && last2.some(e => e.un)
+    if (last2.length !== 2 || !last2.every(e => e.res === 'c') || !last2.some(e => e.un)) return false
+    // 升到 4 級（能獨立做）不能只靠選擇題猜中：至少要有一次開放式作答答對
+    return level < 3 || last2.some(e => e.kind !== 'mcq')
   }
   // 4 → 5：要答對刁鑽／邊界題（且沒被提示），也要能用自己的話教會別人
   const edge = since.some(e => e.kind === 'edge' && e.res === 'c' && e.un)
@@ -166,13 +168,14 @@ export interface FinalMcq {
 }
 /** 每個主題至少一題選擇題 + 一題整合題。答錯的主題降一級，回到教學迴圈。 */
 export function applyFinal(s: TutorState, mcq: FinalMcq[], open: Res | null, now: number): TutorState {
-  let st = s
-  for (const m of mcq) {
-    st = applyToTopic(st, m.topic, { kind: 'mcq', res: m.ok ? 'c' : 'w', un: true, review: true }, now).state
-  }
   const correct = mcq.filter(m => m.ok).length
   const weak = [...new Set(mcq.filter(m => !m.ok).map(m => m.topic))]
   const passed = mcq.length > 0 && correct / mcq.length >= FINAL_PASS_RATIO && open === 'c'
+  let st = s
+  // 通過時，答錯的題目只記錄、不降級（否則會出現「已通過、卻有主題掉到目標以下」）；沒通過才降級，回到教學
+  for (const m of mcq) {
+    st = applyToTopic(st, m.topic, { kind: 'mcq', res: m.ok ? 'c' : 'w', un: true, review: !passed }, now).state
+  }
   return { ...st, final: { t: now, passed, correct, total: mcq.length, open, weak } }
 }
 
@@ -267,29 +270,52 @@ export function importState(text: string): TutorState | null {
 
 /* ------------------------------ 導師回覆中的判定標籤 ------------------------------ */
 export interface Verdict {
+  /** 對學生「最新一則回答」的判定 */
   verdict: Res | 'none'
+  /** 這則回覆「所提出的新問題」的類型 */
   kind: Kind
-  /** 導師在這題之前有給提示或剛講解過答案 */
+  /** 這則回覆所提出的新問題，在問之前有沒有先給提示或剛講解過答案 */
   hinted: boolean
+  /** 學生這次回答所暴露的誤解 */
   note: string
 }
 const TAG_OPEN = '[[TUTOR'
 const VERDICTS: Record<string, Res | 'none'> = { correct: 'c', partial: 'p', wrong: 'w', none: 'none', c: 'c', p: 'p', w: 'w' }
 /** 串流顯示用：把還沒收完的標籤藏起來（包含只收到 "[" 、"[[T" 之類的前綴） */
-export function hideTag(text: string): string {
+/** 部分模型（推理型）會把思考過程放在 <think>…</think>；不顯示、也不送回對話歷史 */
+export function stripThink(t: string): string {
+  return t.replace(/<think>[\s\S]*?<\/think>/gi, '').replace(/<think>[\s\S]*$/i, '')
+}
+const FENCE = '```'
+/** 標籤被包在程式碼區塊裡時，移除留下的空區塊或落單的 ``` */
+function tidy(t: string): string {
+  let x = t.replace(/```[a-z]*\s*```/gi, '')
+  if ((x.match(/```/g) ?? []).length % 2 === 1) {
+    const k = x.lastIndexOf(FENCE)
+    x = x.slice(0, k) + x.slice(k + FENCE.length).replace(/^[a-z]*/i, '')
+  }
+  return x.replace(/\n{3,}/g, '\n\n').trim()
+}
+/** 串流顯示用：把還沒收完的標籤藏起來（包含只收到 "[" 、"[[T" 之類的前綴） */
+export function hideTag(raw: string): string {
+  const text = stripThink(raw)
   const i = text.lastIndexOf(TAG_OPEN)
-  if (i >= 0) return text.slice(0, i).trimEnd()
+  if (i >= 0) return tidy(text.slice(0, i))
   for (let k = Math.min(TAG_OPEN.length - 1, text.length); k > 0; k--) {
     if (text.endsWith(TAG_OPEN.slice(0, k))) return text.slice(0, text.length - k).trimEnd()
   }
   return text
 }
-export function parseReply(text: string): { text: string; tag: Verdict | null } {
+/** 標籤可以放在開頭、中間或結尾；標籤前後的文字都保留給學生看 */
+export function parseReply(raw: string): { text: string; tag: Verdict | null } {
+  const text = stripThink(raw)
   const i = text.lastIndexOf(TAG_OPEN)
-  if (i < 0) return { text: text.trim(), tag: null }
+  if (i < 0) return { text: tidy(text), tag: null }
   const end = text.indexOf(']]', i)
   const body = text.slice(i + TAG_OPEN.length, end < 0 ? undefined : end).trim()
-  const clean = text.slice(0, i).trim()
+  const before = text.slice(0, i)
+  const after = end < 0 ? '' : text.slice(end + 2)
+  const clean = tidy(before + (after.trim() ? '\n' + after : ''))
   try {
     const j = JSON.parse(body) as Record<string, unknown>
     const verdict = VERDICTS[String(j.verdict ?? 'none').toLowerCase()] ?? 'none'

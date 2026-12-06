@@ -62,6 +62,19 @@ test('複習答錯（未被提示）降一級；一般答錯不降', () => {
   assert.equal(z.topics['乙'].level, 0)
 })
 
+test('3 → 4 不能只靠選擇題：兩題選擇題猜中不會升級，要有開放式答對', () => {
+  let s = T.emptyState(TOPICS)
+  s = { ...s, topics: { ...s.topics, 甲: { ...T.emptyTopic(), level: 3, diag: true } } }
+  let r = step(s, '甲', ev('c', { kind: 'mcq' })); r = step(r.state, '甲', ev('c', { kind: 'mcq' }))
+  assert.equal(r.state.topics['甲'].level, 3)
+  r = step(r.state, '甲', ev('c', { kind: 'open' }))
+  assert.equal(r.state.topics['甲'].level, 4, '選擇題 + 開放題連續答對 → 升級')
+  // 3 級以下仍可用選擇題升級
+  let low = { ...T.emptyState(TOPICS), topics: { ...T.emptyState(TOPICS).topics, 乙: { ...T.emptyTopic(), level: 1, diag: true } } }
+  let q = step(low, '乙', ev('c', { kind: 'mcq' })); q = step(q.state, '乙', ev('c', { kind: 'mcq' }))
+  assert.equal(q.state.topics['乙'].level, 2)
+})
+
 test('4 → 5 要答對邊界題（未被提示）並教會別人', () => {
   let s = T.emptyState(TOPICS)
   s = { ...s, topics: { ...s.topics, 甲: { ...T.emptyTopic(), level: 4, diag: true } } }
@@ -130,6 +143,14 @@ test('最終測驗：80% 以上且整合題答對才通過；答錯的主題降�
   assert.equal(bad.topics['乙'].level, 3)
   assert.equal(T.finalReady(bad, TOPICS), false, '降級後要回頭教學')
   assert.equal(T.applyFinal(s0, [], 'c', now).final?.passed, false)
+  // 通過時，答錯的題只記錄、不降級；不會出現「已通過卻有主題掉到目標以下」
+  const five = ['甲', '乙', '丙', '丁', '戊']
+  const s5: T.TutorState = { ...T.emptyState(five), topics: Object.fromEntries(five.map(t => [t, { ...T.emptyTopic(), level: 4, diag: true, lastAt: now - 20 * D }])) }
+  const pass5 = T.applyFinal(s5, five.map(t => ({ topic: t, ok: t !== '戊' })), 'c', now)
+  assert.equal(pass5.final?.passed, true)
+  assert.deepEqual(pass5.final?.weak, ['戊'])
+  assert.equal(pass5.topics['戊'].level, 4)
+  assert.equal(T.finalReady(pass5, five), true)
   // 通過後再答題，不會洗掉通過紀錄
   const after = T.applyToTopic(ok, '甲', ev('c'), now + 5).state
   assert.equal(after.final?.passed, true)
@@ -179,4 +200,34 @@ test('導師回覆標籤：解析與串流隱藏', () => {
   assert.equal(T.hideTag('你好'), '你好')
   for (const cut of ['你好 [', '你好 [[', '你好 [[T', '你好 [[TUTOR', '你好 [[TUTOR {"ver']) assert.equal(T.hideTag(cut), '你好', cut)
   assert.equal(T.hideTag('用 [1] 表示'), '用 [1] 表示')
+})
+
+test('標籤放在開頭或中間：前後的文字都保留', () => {
+  const tag = '[[TUTOR {"verdict":"wrong","kind":"open","hinted":false,"note":"x"}]]'
+  const head = T.parseReply(tag + '\n不太對。為什麼會這樣？')
+  assert.equal(head.text, '不太對。為什麼會這樣？')
+  assert.equal(head.tag?.verdict, 'w')
+  const mid = T.parseReply('不太對。\n' + tag + '\n為什麼會這樣？')
+  assert.equal(mid.text, '不太對。\n\n為什麼會這樣？')
+  assert.equal(mid.tag?.verdict, 'w')
+})
+
+test('標籤被包在程式碼區塊裡：不留下多餘的 ```', () => {
+  const tag = '[[TUTOR {"verdict":"correct","kind":"open","hinted":false,"note":""}]]'
+  assert.equal(T.parseReply('答對了。\n```\n' + tag + '\n```').text, '答對了。')
+  assert.equal(T.parseReply('答對了。\n```json\n' + tag + '\n```').text, '答對了。')
+  assert.equal(T.parseReply('答對了。\n```\n' + tag).text, '答對了。')
+  assert.equal(T.hideTag('答對了。\n```\n[[TUTOR {"ver'), '答對了。')
+  // 正常的程式碼區塊不受影響
+  assert.equal(T.parseReply('範例：\n```\na=1\n```\n' + tag).text, '範例：\n```\na=1\n```')
+})
+
+test('推理模型的 <think>…</think> 不顯示、也不進入判定', () => {
+  const tag = '[[TUTOR {"verdict":"correct","kind":"open","hinted":false,"note":""}]]'
+  const p = T.parseReply('<think>他說得對嗎？[[TUTOR {"verdict":"wrong"}]]</think>答對了。\n' + tag)
+  assert.equal(p.text, '答對了。')
+  assert.equal(p.tag?.verdict, 'c')
+  assert.equal(T.hideTag('<think>還在想'), '')
+  assert.equal(T.hideTag('<think>想完了</think>你好'), '你好')
+  assert.equal(T.stripThink('a<think>b</think>c<THINK>d</THINK>e'), 'ace')
 })

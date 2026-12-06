@@ -28,6 +28,17 @@ const UPSTREAM_TIMEOUT_MS = 180_000
 const BURST_LIMIT = 60
 const BURST_WINDOW_MS = 60_000
 
+/** 擋跨站請求（CSRF）：瀏覽器一定會帶 Sec-Fetch-Site／Origin；沒帶的是非瀏覽器用戶端（curl），照常放行。 */
+export function sameOrigin(request: Request, url: URL): boolean {
+  const site = request.headers.get('sec-fetch-site')
+  if (site && site !== 'same-origin' && site !== 'none') return false
+  const origin = request.headers.get('origin')
+  if (origin && origin !== url.origin) return false
+  return true
+}
+const isJson = (request: Request) => (request.headers.get('content-type') ?? '').toLowerCase().includes('application/json')
+const MAX_STREAM_BYTES = 300_000
+
 const jsonRes = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), {
     status,
@@ -45,13 +56,19 @@ export function checkBaseUrl(raw: unknown): { ok: true; url: string } | { ok: fa
   }
   if (u.protocol !== 'https:') return { ok: false, error: 'API 網址必須是 https。' }
   if (u.username || u.password) return { ok: false, error: 'API 網址不能包含帳號密碼，請把金鑰填在 API Token 欄位。' }
-  const h = u.hostname.toLowerCase()
+  const h = u.hostname.toLowerCase().replace(/\.+$/, '')
   const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
-  const privateV4 = v4 && (() => {
-    const [a, b] = [Number(v4[1]), Number(v4[2])]
-    return a === 10 || a === 127 || a === 0 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
-  })()
-  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.includes(':') || privateV4) {
+  const privateV4 =
+    v4 &&
+    (() => {
+      const [a, b, c] = [Number(v4[1]), Number(v4[2]), Number(v4[3])]
+      return (
+        a === 0 || a === 10 || a === 127 || a >= 224 ||
+        (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) ||
+        (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19)) || (a === 192 && b === 0 && c === 0)
+      )
+    })()
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.includes(':') || privateV4) {
     return { ok: false, error: '只能連到公網的 https 位址（不能是 localhost、內網或 IPv6 位址）。' }
   }
   u.hash = ''
@@ -155,11 +172,16 @@ export async function handleTutor(request: Request, env: TutorEnv, url: URL): Pr
       const { cfg, source, partial } = await loadCfg(env)
       return jsonRes(publicCfg(cfg, source, partial))
     }
+    if (!sameOrigin(request, url)) return jsonRes({ error: '不接受跨站請求。' }, 403)
     if (request.method === 'DELETE') {
       await env.KV.delete(CFG_KEY)
       return jsonRes(publicCfg(null, 'none'))
     }
     if (request.method === 'POST') {
+      if (!isJson(request)) return jsonRes({ error: '格式不正確。' }, 415)
+      if (env.TUTOR_BASE_URL && env.TUTOR_API_KEY && env.TUTOR_MODEL) {
+        return jsonRes({ error: '目前由環境變數設定連線，頁面上的設定不會生效。請改環境變數，或先移除它們。' }, 409)
+      }
       let b: Record<string, unknown>
       try {
         b = (await request.json()) as Record<string, unknown>
@@ -172,12 +194,20 @@ export async function handleTutor(request: Request, env: TutorEnv, url: URL): Pr
       if (!model || model.length > 200) return jsonRes({ error: '請輸入模型名稱。' }, 400)
       const prev = await env.KV.get(CFG_KEY)
       let prevKey = ''
+      let prevBase = ''
       try {
-        prevKey = prev ? ((JSON.parse(prev) as Partial<Cfg>).apiKey ?? '') : ''
+        const pc = prev ? (JSON.parse(prev) as Partial<Cfg>) : {}
+        prevKey = pc.apiKey ?? ''
+        prevBase = pc.baseUrl ?? ''
       } catch {
         /* ignore */
       }
-      const apiKey = typeof b.apiKey === 'string' && b.apiKey.trim() ? b.apiKey.trim() : prevKey
+      const typed = typeof b.apiKey === 'string' ? b.apiKey.trim() : ''
+      // 換到別的主機時，不能沿用舊 Token（避免 Token 被送到新的位址）
+      if (!typed && prevKey && prevBase && new URL(prevBase).origin !== new URL(base.url).origin) {
+        return jsonRes({ error: '更換 API 網址的主機時，請重新輸入 API Token。' }, 400)
+      }
+      const apiKey = typed || prevKey
       if (!apiKey) return jsonRes({ error: '請輸入 API Token。' }, 400)
       if (apiKey.length > 500 || /[\s]/.test(apiKey)) return jsonRes({ error: 'API Token 格式不正確。' }, 400)
       const cfg: Cfg = { baseUrl: base.url, apiKey, model }
@@ -188,6 +218,7 @@ export async function handleTutor(request: Request, env: TutorEnv, url: URL): Pr
   }
 
   if (request.method !== 'POST') return jsonRes({ error: 'method not allowed' }, 405)
+  if (!sameOrigin(request, url)) return jsonRes({ error: '不接受跨站請求。' }, 403)
   const { cfg } = await loadCfg(env)
   if (!cfg) return jsonRes({ error: 'not_configured', hint: '請先設定導師連線（API 網址、模型、Token）。' }, 409)
 
@@ -207,6 +238,7 @@ export async function handleTutor(request: Request, env: TutorEnv, url: URL): Pr
   }
 
   if (path === '/api/tutor/chat') {
+    if (!isJson(request)) return jsonRes({ error: '格式不正確。' }, 415)
     let b: Record<string, unknown>
     try {
       b = (await request.json()) as Record<string, unknown>
@@ -220,12 +252,24 @@ export async function handleTutor(request: Request, env: TutorEnv, url: URL): Pr
       const r = await callUpstream(cfg, messages, { stream: true })
       if (!r.ok) return upstreamError(r, cfg)
       if (!r.body) return jsonRes({ error: 'upstream', status: 200, hint: '對方沒有回傳內容。', detail: '' }, 502)
-      return new Response(r.body, {
+      let total = 0
+      const capped = r.body.pipeThrough(
+        new TransformStream<Uint8Array, Uint8Array>({
+          transform(chunk, ctrl) {
+            total += chunk.byteLength
+            if (total > MAX_STREAM_BYTES) ctrl.error(new Error('回覆太長'))
+            else ctrl.enqueue(chunk)
+          },
+        }),
+      )
+      const json = (r.headers.get('content-type') ?? '').toLowerCase().includes('application/json')
+      return new Response(capped, {
         status: 200,
         headers: {
-          'content-type': r.headers.get('content-type') ?? 'text/event-stream; charset=utf-8',
+          'content-type': json ? 'application/json; charset=utf-8' : 'text/event-stream; charset=utf-8',
           'cache-control': 'no-store',
           'x-accel-buffering': 'no',
+          'x-content-type-options': 'nosniff',
         },
       })
     } catch (e) {

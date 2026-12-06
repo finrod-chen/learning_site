@@ -612,3 +612,9 @@ body:has(.player) .toaster { bottom: 240px; }
 .tutor-input { display: grid; grid-template-columns: 1fr auto; gap: 8px; align-items: end; padding-bottom: 14px; }
 .tutor-save summary { cursor: pointer; font-weight: 600; }
 .tutor-save[open] { gap: 10px; }
+
+.tutor-review { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; padding: 10px 16px; background: color-mix(in srgb, var(--warning-foreground, #b45309) 10%, transparent); border-bottom: 1px solid var(--border); }
+.tutor-review span { font-weight: 600; }
+.tutor-msg { flex-wrap: wrap; align-items: flex-end; gap: 4px 8px; }
+.tutor-ungraded { font-size: var(--text-xs); }
+@media (pointer: coarse) { .tutor-chips button, .tutor-topic, .tutor-review button { min-height: 40px; } .tutor-topic { padding-block: 6px; } }

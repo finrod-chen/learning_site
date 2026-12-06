@@ -47,8 +47,8 @@ interface ChatSave {
 }
 interface TutorDoc {
   state: TutorState
-  chat?: ChatSave
 }
+const EMPTY_CHAT: ChatSave = { topic: '', msgs: [], reviewPending: false, diff: 0 }
 const FINAL_TOPIC = '最終綜合測驗'
 const MAX_SAVED = 14
 
@@ -137,6 +137,7 @@ function ConnectionPanel({ cfg, onChange }: { cfg: TutorConfig | null; onChange:
     }
   }
   const host = cfg?.baseUrl ? new URL(cfg.baseUrl).host : ''
+  const envLocked = cfg?.source === 'env'
   return (
     <div className="tutor-card">
       <div className="tutor-row">
@@ -151,12 +152,18 @@ function ConnectionPanel({ cfg, onChange }: { cfg: TutorConfig | null; onChange:
       </div>
       {open && (
         <div className="tutor-form">
-          <p className="muted">填入你的 LLM 服務（OpenAI 相容的 /chat/completions，用 API Token 連線）。Token 只存在 Worker，不會傳回瀏覽器。</p>
-          <TextField label="API 網址" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="https://你的網域/v1" autoComplete="off" />
-          <TextField label="模型名稱" value={model} onChange={e => setModel(e.target.value)} placeholder="例如 gpt-4o-mini" autoComplete="off" />
-          <TextField label={cfg?.keySet ? 'API Token（留空表示沿用已儲存的）' : 'API Token'} type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} autoComplete="off" />
+          {envLocked ? (
+            <p className="muted">目前由環境變數設定連線（TUTOR_BASE_URL、TUTOR_MODEL、TUTOR_API_KEY），要更改請改環境變數。</p>
+          ) : (
+            <>
+              <p className="muted">填入你的 LLM 服務（OpenAI 相容的 /chat/completions，用 API Token 連線）。Token 只存在 Worker，不會傳回瀏覽器。更換 API 網址的主機時，必須重新輸入 Token。</p>
+              <TextField label="API 網址" value={baseUrl} onChange={e => setBaseUrl(e.target.value)} placeholder="https://你的網域/v1" autoComplete="off" />
+              <TextField label="模型名稱" value={model} onChange={e => setModel(e.target.value)} placeholder="例如 gpt-4o-mini" autoComplete="off" />
+              <TextField label={cfg?.keySet ? 'API Token（同一個主機可留空，沿用已儲存的）' : 'API Token'} type="password" value={apiKey} onChange={e => setApiKey(e.target.value)} autoComplete="off" />
+            </>
+          )}
           <div className="tutor-row">
-            <Button onClick={save} disabled={busy || !baseUrl || !model || (!apiKey && !cfg?.keySet)}>{busy ? '連線中…' : '儲存並測試'}</Button>
+            {!envLocked && <Button onClick={save} disabled={busy || !baseUrl || !model || (!apiKey && !cfg?.keySet)}>{busy ? '連線中…' : '儲存並測試'}</Button>}
             {cfg?.configured && <Button variant="outline" onClick={test} disabled={busy}>只測試連線</Button>}
             {cfg?.configured && cfg.source === 'kv' && <Button variant="ghost" onClick={() => setConfirmDel(true)} disabled={busy}>清除設定</Button>}
           </div>
@@ -247,6 +254,14 @@ function Chat(p: ChatProps) {
   const [msgs, setMsgs] = useState<ChatMsg[]>(p.initial?.msgs ?? [])
   const [phase, setPhase] = useState<Phase>(p.mode === 'final' ? 'final' : p.initial?.msgs.length ? (p.initial.reviewPending ? 'review' : 'learning') : due ? 'review' : 'learning')
   const reviewPending = useRef(p.initial?.msgs.length ? p.initial.reviewPending : due)
+  const [reviewOn, setReviewOn] = useState(reviewPending.current)
+  /** 學生剛被告知答案或給過提示：下一個被評分的回答一律不算「未被提示」，不管模型怎麼標 */
+  const told = useRef(false)
+  const [announce, setAnnounce] = useState('')
+  const [finalVerdict, setFinalVerdict] = useState<Res | null>(null)
+  const logRef = useRef<HTMLDivElement>(null)
+  const cardRef = useRef<HTMLDivElement>(null)
+  const wasBusy = useRef(false)
   const [diff, setDiff] = useState(p.initial?.diff ?? 0)
   const [input, setInput] = useState('')
   const [busy, setBusy] = useState(false)
@@ -264,6 +279,14 @@ function Chat(p: ChatProps) {
     bottom.current?.scrollIntoView({ block: 'nearest' })
   }, [msgs, live, mcq, mcqRes])
   useEffect(() => () => abort.current?.abort(), [])
+  // 回覆結束後，把游標放回輸入框（除非使用者已經去操作別的東西）
+  useEffect(() => {
+    if (wasBusy.current && !busy) {
+      const a = document.activeElement
+      if (!a || a === document.body || cardRef.current?.contains(a)) cardRef.current?.querySelector('textarea')?.focus()
+    }
+    wasBusy.current = busy
+  }, [busy])
 
   const persist = (m: ChatMsg[], rp = reviewPending.current, d = diff) => {
     if (p.mode === 'final') return
@@ -281,29 +304,36 @@ function Chat(p: ChatProps) {
       const sys = buildSystem({ topic: p.topic, ts: p.ts, phase: ph, material: p.material, difficulty: diff, finalTopics: p.finalTopics, justTell })
       const full = await streamChat(buildMessages(sys, history), t => setLive(hideTag(t)), ac.signal)
       const { text, tag } = parseReply(full)
-      const next: ChatMsg[] = [...history, { role: 'assistant', text: text || '（導師沒有回覆文字）', hinted: tag?.hinted }]
+      // 這則回覆「提出的新問題」的旗標存在訊息上；學生下一次回答時，用上一則導師訊息的旗標來判定
+      const prev = [...history].reverse().find(m => m.role === 'assistant' && !m.local)
+      const graded = judge && !!tag && tag.verdict !== 'none'
       let nextPhase = ph
-      if (judge && tag && tag.verdict !== 'none') {
-        const un = !tag.hinted && !justTell
+      if (graded && tag) {
+        const un = !prev?.hinted && !told.current && !justTell
+        const kind = prev?.kind ?? 'open'
         if (p.mode === 'final') {
-          if (!finalDone.current) {
-            finalDone.current = true
-            p.onFinalOpen?.(tag.verdict)
-          }
+          setFinalVerdict(tag.verdict as Res)
         } else {
-          const ch = p.onJudge(tag.verdict, tag.kind, un, reviewPending.current, tag.note)
+          const ch = p.onJudge(tag.verdict as Res, kind, un, reviewPending.current, tag.note)
           if (ch) setChange(ch)
           reviewPending.current = false
-          if (ph === 'review' || ph === 'discuss') nextPhase = 'learning'
+          setReviewOn(false)
         }
+        // 答錯或只對一半時，導師接下來通常會引導或提示 → 下一個回答不算「未被提示」
+        told.current = tag.verdict !== 'c'
       }
+      // 開場題（複習、討論）送出之後，後續就回到一般教學階段
+      if (p.mode === 'topic' && (ph === 'review' || ph === 'discuss')) nextPhase = 'learning'
+      const next: ChatMsg[] = [...history, { role: 'assistant', text: text || '（導師沒有回覆文字）', hinted: tag?.hinted, kind: tag?.kind === 'edge' || tag?.kind === 'teach' ? tag.kind : 'open', ungraded: judge && !tag ? true : undefined }]
       setPhase(nextPhase)
       setMsgs(next)
+      setAnnounce(text)
       persist(next)
     } catch (e) {
       if (e instanceof DOMException && e.name === 'AbortError') {
         setMsgs(history)
         persist(history)
+        setErr('已停止。要重新取得回覆，請按「重試」。')
       } else setErr(e instanceof TutorError ? e.message : '連線失敗，請再試一次。')
     } finally {
       setBusy(false)
@@ -313,6 +343,8 @@ function Chat(p: ChatProps) {
   }
 
   const send = (text: string, o: { hidden?: boolean; phase?: Phase; judge?: boolean; justTell?: boolean } = {}) => {
+    if (busy) return
+    if (o.justTell || o.phase === 'discuss') told.current = true
     const history = [...msgs, { role: 'user' as const, text, hidden: o.hidden }]
     setMsgs(history)
     setMcqRes(null)
@@ -331,14 +363,28 @@ function Chat(p: ChatProps) {
     setMcq(pick ?? null)
   }
   const stuck = msgs.length > 0 && msgs[msgs.length - 1].role === 'user'
+  const startReview = () => {
+    reviewPending.current = true
+    setReviewOn(true)
+    told.current = false
+    setPhase('review')
+    send('開始複習。', { hidden: true, judge: false, phase: 'review' })
+  }
 
   return (
-    <div className="tutor-card tutor-chat">
-      <div className="tutor-log" aria-live="polite">
+    <div className="tutor-card tutor-chat" ref={cardRef}>
+      <div className="sr-only" role="status" aria-live="polite">{announce}</div>
+      {due && !reviewOn && msgs.length > 0 && !busy && (
+        <div className="tutor-review">
+          <span>這個主題到了複習時間。</span>
+          <Button size="sm" onClick={startReview} disabled={!p.configured}>開始複習（不預警考一題）</Button>
+        </div>
+      )}
+      <div className="tutor-log" ref={logRef}>
         {msgs.length === 0 && !busy && (
           <div className="tutor-empty">
             <p>{p.mode === 'final' ? '最後一關：一題整合題，需要同時運用多個主題的觀念。' : due ? '這個主題到了複習時間，導師會不預警地考你一題之前學過的重點。' : '導師會先出一題，你回答後再追問。不要查資料，用自己的話回答。'}</p>
-            <Button onClick={() => send('開始。', { hidden: true, judge: false })} disabled={!p.configured}>
+            <Button onClick={() => { if (due) { reviewPending.current = true; setReviewOn(true); send('開始複習。', { hidden: true, judge: false, phase: 'review' }) } else send('開始。', { hidden: true, judge: false }) }} disabled={!p.configured}>
               {p.mode === 'final' ? '出整合題' : due ? '開始複習' : '開始'}
             </Button>
             {!p.configured && <p className="tutor-no">請先在上方完成導師連線設定。</p>}
@@ -348,6 +394,7 @@ function Chat(p: ChatProps) {
           m.hidden ? null : (
             <div key={i} className="tutor-msg" data-role={m.role} data-local={m.local ? '1' : undefined}>
               <div className="tutor-bubble">{m.text}</div>
+              {m.ungraded && <span className="tutor-ungraded muted">這一輪沒有收到評分標籤，沒有計分。</span>}
             </div>
           ),
         )}
@@ -365,7 +412,7 @@ function Chat(p: ChatProps) {
               onResult={(chosen, ok) => {
                 updateProgress(mcq.src, prev => applyAnswer(prev, mcq.key, ok))
                 const lastA = [...msgs].reverse().find(m => m.role === 'assistant' && !m.local)
-                const ch = p.onMcq(mcq, ok, !lastA?.hinted)
+                const ch = p.onMcq(mcq, ok, !lastA?.hinted && !told.current)
                 if (ch) setChange(ch)
                 setMcqRes({ q: mcq, chosen, ok })
               }}
@@ -375,6 +422,7 @@ function Chat(p: ChatProps) {
                 {!mcqRes.ok && p.configured && (
                   <Button
                     size="sm"
+                    disabled={busy}
                     onClick={() => {
                       setMcq(null)
                       send(describeAttempt(mcqRes.q, mcqRes.chosen), { phase: 'discuss', judge: false })
@@ -403,6 +451,12 @@ function Chat(p: ChatProps) {
         </div>
       )}
 
+      {p.mode === 'final' && finalVerdict && (
+        <div className="tutor-review">
+          <span>整合題評分：{finalVerdict === 'c' ? '答對' : finalVerdict === 'p' ? '只對一部分' : '答錯'}（以第一次評分為準）。</span>
+          <Button size="sm" onClick={() => p.onFinalOpen?.(finalVerdict)}>看最終結果</Button>
+        </div>
+      )}
       {p.mode === 'topic' && (
         <div className="tutor-chips">
           <Button size="sm" variant="outline" onClick={showMap}>顯示進度</Button>
@@ -432,14 +486,14 @@ function Chat(p: ChatProps) {
           placeholder={stuck ? '導師還沒回覆，可以按上面的「重試」。' : '用自己的話回答（Ctrl/⌘ + Enter 送出）'}
           aria-label="你的回答"
           rows={3}
-          disabled={!p.configured || (msgs.length === 0 && !busy)}
+          disabled={!p.configured || (msgs.length === 0 && !busy) || (p.mode === 'final' && !!finalVerdict)}
         />
         {busy ? (
           <Button type="button" variant="outline" onClick={() => abort.current?.abort()}>
             <Square aria-hidden="true" /> 停止
           </Button>
         ) : (
-          <Button type="submit" disabled={!input.trim() || !p.configured || msgs.length === 0}>
+          <Button type="submit" disabled={!input.trim() || !p.configured || msgs.length === 0 || (p.mode === 'final' && !!finalVerdict)}>
             <Send aria-hidden="true" /> 送出
           </Button>
         )}
@@ -541,6 +595,8 @@ export function TutorPage({ courseId }: { courseId: string }) {
 
   const docId = `tutor:${courseId}`
   const doc = getDoc<TutorDoc>(db, docId)
+  const chatId = `tutor-chat:${courseId}`
+  const chatDoc = getDoc<ChatSave>(db, chatId)
   const state = useMemo(() => ensureTopics(doc?.state ?? emptyState(topics), topics), [doc?.state, topics])
   const update = <R,>(fn: (d: TutorDoc) => { doc: TutorDoc; out: R }): R => {
     let out!: R
@@ -667,13 +723,13 @@ export function TutorPage({ courseId }: { courseId: string }) {
                   material={materialOf(topic)}
                   pool={byTopic[topic]}
                   configured={!!cfg?.configured}
-                  initial={doc?.chat?.topic === topic ? doc.chat : undefined}
+                  initial={chatDoc?.topic === topic ? chatDoc : undefined}
                   mode="topic"
                   state={state}
                   topics={topics}
                   onJudge={judge(topic)}
                   onMcq={mcqEvidence(topic)}
-                  onSave={c => update(d => ({ doc: { ...d, chat: c }, out: null }))}
+                  onSave={c => putDoc<ChatSave>(chatId, () => c)}
                 />
               )}
             </div>
@@ -700,7 +756,8 @@ export function TutorPage({ courseId }: { courseId: string }) {
         onConfirm={() => {
           if (confirmRestore) {
             const s = confirmRestore
-            update(d => ({ doc: { ...d, state: ensureTopics(s, topics), chat: undefined }, out: null }))
+            update(d => ({ doc: { ...d, state: ensureTopics(s, topics) }, out: null }))
+            putDoc<ChatSave>(chatId, () => EMPTY_CHAT)
             setResultNote('已還原進度。')
             setTopic(null)
           }
